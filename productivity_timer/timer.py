@@ -44,6 +44,7 @@ class ReminderTimer:
         self._closed = False
         self._last_triggered = last_triggered
         self._next_trigger: datetime | None = None
+        self._pending_next_trigger: datetime | None = None
         self._deadline: float | None = None
         self._worker = threading.Thread(
             target=self._worker_loop,
@@ -58,25 +59,26 @@ class ReminderTimer:
             return self._snapshot_locked()
 
     def start(self) -> None:
-        """Start a fresh interval, or do nothing when already running."""
+        """Resume the pending trigger, or start a fresh interval when none is due."""
         with self._condition:
             if self._closed:
                 raise RuntimeError("timer is shut down")
             if self._running:
                 return
             self._running = True
-            self._schedule_locked()
+            self._resume_or_schedule_locked()
             snapshot = self._snapshot_locked()
             self._condition.notify_all()
         self._emit(snapshot)
 
     def pause(self) -> None:
-        """Pause for this process and discard the current interval."""
+        """Pause and keep the pending trigger so a resume continues it."""
         with self._condition:
             if self._closed or not self._running:
                 return
             self._running = False
             self._deadline = None
+            self._pending_next_trigger = self._next_trigger
             self._next_trigger = None
             snapshot = self._snapshot_locked()
             self._condition.notify_all()
@@ -94,6 +96,7 @@ class ReminderTimer:
                 return
             self._interval = interval
             self._interval_seconds = interval.total_seconds()
+            self._pending_next_trigger = None
             if self._running:
                 self._schedule_locked()
             snapshot = self._snapshot_locked()
@@ -109,6 +112,7 @@ class ReminderTimer:
             self._running = False
             self._deadline = None
             self._next_trigger = None
+            self._pending_next_trigger = None
             snapshot = self._snapshot_locked()
             self._condition.notify_all()
         self._emit(snapshot)
@@ -148,6 +152,19 @@ class ReminderTimer:
                 snapshot = self._snapshot_locked()
                 self._condition.notify_all()
             self._emit(snapshot)
+
+    def _resume_or_schedule_locked(self) -> None:
+        # Continue the pending trigger if it is still ahead; otherwise the old
+        # target has passed, so start a fresh interval from now.
+        pending = self._pending_next_trigger
+        self._pending_next_trigger = None
+        if pending is not None:
+            remaining = (pending - _utc_now()).total_seconds()
+            if remaining > 0:
+                self._deadline = time.monotonic() + remaining
+                self._next_trigger = pending
+                return
+        self._schedule_locked()
 
     def _schedule_locked(self) -> None:
         self._deadline = time.monotonic() + self._interval_seconds

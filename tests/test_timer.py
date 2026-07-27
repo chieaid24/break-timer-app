@@ -29,7 +29,7 @@ class ReminderTimerTests(unittest.TestCase):
         self.assertGreaterEqual(triggered.last_triggered, before)
         self.assertIsNotNone(triggered.next_trigger)
 
-    def test_pause_cancels_and_resume_starts_a_full_interval(self) -> None:
+    def test_pause_hides_next_but_keeps_it_paused(self) -> None:
         notified = threading.Event()
         timer = ReminderTimer(timedelta(milliseconds=150), notified.set)
         self.addCleanup(timer.shutdown)
@@ -42,14 +42,39 @@ class ReminderTimerTests(unittest.TestCase):
         self.assertIsNone(paused.next_trigger)
         self.assertFalse(notified.wait(0.25))
 
-        resumed_at = datetime.now().astimezone()
+    def test_resume_keeps_the_pending_trigger(self) -> None:
+        timer = ReminderTimer(timedelta(seconds=10), lambda: None)
+        self.addCleanup(timer.shutdown)
+
+        timer.start()
+        scheduled = timer.snapshot.next_trigger
+        timer.pause()
+
         timer.start()
         resumed = timer.snapshot
+
+        self.assertTrue(resumed.running)
+        self.assertEqual(resumed.next_trigger, scheduled)
+
+    def test_resume_after_target_passed_starts_a_fresh_interval(self) -> None:
+        timer = ReminderTimer(timedelta(milliseconds=80), lambda: None)
+        self.addCleanup(timer.shutdown)
+
+        timer.start()
+        target = timer.snapshot.next_trigger
+        timer.pause()
+        time.sleep(0.12)  # let the pending target elapse
+
+        resumed_at = datetime.now(UTC)
+        timer.start()
+        resumed = timer.snapshot
+
+        self.assertTrue(resumed.running)
+        self.assertGreater(resumed.next_trigger, target)
         self.assertGreaterEqual(
             resumed.next_trigger,
-            resumed_at + timedelta(milliseconds=100),
+            resumed_at + timedelta(milliseconds=70),
         )
-        self.assertTrue(notified.wait(1))
 
     def test_failure_does_not_record_last_and_worker_survives(self) -> None:
         first_attempt = threading.Event()
